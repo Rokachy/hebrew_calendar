@@ -12,6 +12,8 @@
 extern "C" {
 #endif
 
+#include <stdbool.h>
+#include <stdint.h>
 #include <time.h>
 
 /** Screen size the UI is laid out for (landscape). The display must match. */
@@ -20,6 +22,22 @@ extern "C" {
 
 /** Build all calendar widgets on the active screen of the default display */
 void ui_calendar_create(void);
+
+/**
+ * Build all calendar widgets inside `parent` (an lv_obj_t: a screen or a plain
+ * object), which is made UI_HOR_RES x UI_VER_RES, white and not scrollable. For
+ * hosts with their own screens, e.g. an app in the ESP32-P4 launcher. Call once.
+ */
+struct _lv_obj_t;
+void ui_calendar_create_on(struct _lv_obj_t *parent);
+
+/**
+ * Centre of the empty space in the top line, between the dates (right) and
+ * "פרשת שבוע" (left), in the UI's own 800x480 coordinates. For a host that adds
+ * something there (the ESP32-P4 app shows a clock). Call after ui_calendar_update():
+ * the space depends on the texts. @return false before the UI is created
+ */
+bool ui_calendar_top_gap_center(int32_t *x, int32_t *y);
 
 /**
  * Fill the calendar widgets for the week that contains `today` (local time).

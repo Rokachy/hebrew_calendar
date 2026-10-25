@@ -10,10 +10,35 @@
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
     #include "lvgl.h"
-    #include "lvgl_private.h"   // lv_text_get_width()
 #else
     #include "lvgl/lvgl.h"
-    #include "lvgl/lvgl_private.h"
+#endif
+
+#if LVGL_VERSION_MAJOR >= 9
+    #ifdef LV_LVGL_H_INCLUDE_SIMPLE
+        #include "lvgl_private.h"   // lv_text_get_width()
+    #else
+        #include "lvgl/lvgl_private.h"
+    #endif
+#else
+    // LVGL 8 (the ESP32-P4 Brookesia launcher): the few LVGL 9 names used below
+    #define lv_display_t                    lv_disp_t
+    #define lv_display_get_default          lv_disp_get_default
+    #define lv_display_get_screen_active    lv_disp_get_scr_act
+    #define LV_LABEL_LONG_MODE_DOTS         LV_LABEL_LONG_DOT
+    #define lv_obj_get_child_count          lv_obj_get_child_cnt
+
+    static inline void lv_obj_set_hidden(lv_obj_t *obj, bool hidden)
+    {
+        if (hidden) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    static inline void lv_obj_set_scrollable(lv_obj_t *obj, bool scrollable)
+    {
+        if (scrollable) lv_obj_add_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+        else lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    }
 #endif
 
 #include <stdio.h>
@@ -156,6 +181,7 @@ static lv_obj_t *lbl_candle_city_times[CITY_COUNT];
 static lv_obj_t *lbl_havdalah_city_times[CITY_COUNT];
 
 // Left panel values
+static lv_obj_t *ui_root;               // the screen or object the UI was built on
 static lv_obj_t *lbl_today_hebrew;
 static lv_obj_t *lbl_today_greg;
 static lv_obj_t *lbl_parsha;
@@ -211,17 +237,27 @@ static void make_section_title(lv_obj_t *parent, int32_t y, const char *text)
     make_label(bar, text, &lv_font_heb_22_bold, LV_ALIGN_CENTER, 0, true);
 }
 
+/** Width in pixels of one line of text in `font` */
+static int32_t text_width(const char *text, const lv_font_t *font)
+{
+#if LVGL_VERSION_MAJOR >= 9
+    lv_text_attributes_t attr;
+    lv_text_attributes_init(&attr);
+    return lv_text_get_width(text, strlen(text), font, &attr);
+#else
+    return lv_txt_get_width(text, strlen(text), font, 0, LV_TEXT_FLAG_NONE);
+#endif
+}
+
 /** One line in the event column: the row's font if the text fits, else the
  *  first smaller font it fits in (18, 15, 13); still too wide -> ends with "..." */
 static void fit_event(lv_obj_t *lbl, const lv_font_t *font)
 {
     const lv_font_t *const fonts[] = { font, &lv_font_heb_18_bold, &lv_font_heb_15_bold, &lv_font_heb_13_bold };
     const char *text = lv_label_get_text(lbl);
-    lv_text_attributes_t attr;
-    lv_text_attributes_init(&attr);
     for (size_t i = 0; i < sizeof(fonts) / sizeof(fonts[0]); i++) {
         font = fonts[i];
-        if (lv_text_get_width(text, strlen(text), font, &attr) <= EVENT_W - 8) break;   // the label's width, see create_week()
+        if (text_width(text, font) <= EVENT_W - 8) break;   // the label's width, see create_week()
     }
     lv_obj_set_style_text_font(lbl, font, 0);
     lv_obj_set_height(lbl, lv_font_get_line_height(font));
@@ -234,16 +270,12 @@ static void fit_study(int row)
 {
     const lv_font_t *const fonts[] = { &lv_font_heb_22_bold, &lv_font_heb_18_bold,
                                        &lv_font_heb_15_bold, &lv_font_heb_13_bold };
-    lv_text_attributes_t attr;
-    lv_text_attributes_init(&attr);
-    const char *name = study_names[row];
-    int32_t space = INFO_W - 2 * INFO_TEXT_PAD - 10
-                    - lv_text_get_width(name, strlen(name), &lv_font_heb_22_bold, &attr);
+    int32_t space = INFO_W - 2 * INFO_TEXT_PAD - 10 - text_width(study_names[row], &lv_font_heb_22_bold);
     const char *text = lv_label_get_text(lbl_study_values[row]);
     const lv_font_t *font = NULL;
     for (size_t i = 0; i < sizeof(fonts) / sizeof(fonts[0]); i++) {
         font = fonts[i];
-        if (lv_text_get_width(text, strlen(text), font, &attr) <= space) break;
+        if (text_width(text, font) <= space) break;
     }
     lv_obj_set_style_text_font(lbl_study_values[row], font, 0);
 }
@@ -714,14 +746,28 @@ static void create_today(lv_obj_t *scr)
     lv_obj_align(lbl_parsha, LV_ALIGN_TOP_LEFT, UI_MARGIN + 8, TODAY_Y + (TODAY_H - 29) / 2);
 }
 
-void ui_calendar_create(void) {
-    lv_display_t * disp = lv_display_get_default();
-    if(disp == NULL) return;
+bool ui_calendar_top_gap_center(int32_t *x, int32_t *y) {
+    if (ui_root == NULL || lbl_today_greg == NULL || lbl_parsha == NULL) return false;
 
-    lv_obj_t *scr = lv_display_get_screen_active(disp);
-    lv_obj_set_style_bg_color(scr, EINK_COLOR_WHITE, 0);
+    lv_obj_update_layout(ui_root);
+    lv_area_t root, greg, parsha;
+    lv_obj_get_coords(ui_root, &root);
+    lv_obj_get_coords(lbl_today_greg, &greg);
+    lv_obj_get_coords(lbl_parsha, &parsha);
+    // The Gregorian date is the left one of the two dates; no parsha -> from the line's left edge
+    int32_t left = lv_label_get_text(lbl_parsha)[0] ? parsha.x2 : root.x1 + UI_MARGIN;
+    *x = (left + greg.x1) / 2 - root.x1;
+    *y = TODAY_Y + TODAY_H / 2;
+    return true;
+}
+
+void ui_calendar_create_on(lv_obj_t *scr) {
+    ui_root = scr;
+    set_fill(scr, EINK_COLOR_WHITE);
     lv_obj_set_size(scr, UI_HOR_RES, UI_VER_RES);
     lv_obj_set_style_pad_all(scr, 0, 0);
+    lv_obj_set_style_border_width(scr, 0, 0);   // a plain object (not a screen) has a border and radius
+    lv_obj_set_style_radius(scr, 0, 0);
     lv_obj_set_scrollable(scr, false);
     // Every label without its own font inherits this
     lv_obj_set_style_text_font(scr, &lv_font_heb_18_bold, 0);
@@ -730,4 +776,11 @@ void ui_calendar_create(void) {
     create_footer(scr);
     create_week(scr);
     create_info(scr);
+}
+
+void ui_calendar_create(void) {
+    lv_display_t * disp = lv_display_get_default();
+    if(disp == NULL) return;
+
+    ui_calendar_create_on(lv_display_get_screen_active(disp));
 }
