@@ -23,10 +23,10 @@ The UI is designed and tested in a PC simulator:
 
 | Part | Details |
 |---|---|
-| MCU | ESP32-S3-WROOM dev board or Waveshare ESP32-S3-Zero, same build (PSRAM not used) |
+| MCU | Seeed XIAO ESP32-S3, Waveshare ESP32-S3-Zero or ESP32-S3-WROOM dev board, same build (PSRAM not used) |
 | Panel | Good Display GDEM075F52, 800x480, black/white/yellow/red, controller JD79668 |
-| SPI (SPI2) | CLK 11, MOSI 12, CS 10 |
-| Control | DC 9, RST 8, BUSY 7 (BUSY is active low) |
+| SPI (SPI2) | CLK 5, MOSI 6, CS 4 |
+| Control | DC 3, RST 2, BUSY 1 (BUSY is active low) |
 
 The panel only supports a full refresh, which takes about 20 s. After every
 update it goes into deep sleep and is re-initialised before the next one.

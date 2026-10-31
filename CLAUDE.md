@@ -8,7 +8,8 @@
   One build runs on both.
   - Panel: Good Display GDEM075F52, 800x480, Black/White/Yellow/Red. Controller JD79668 (not
   UC8179).
-  - Pins: BUSY=7, RST=8, DC=9, CS=10, CLK=11, MOSI=12 (SPI2_HOST), same on both boards.
+  - Pins: BUSY=1, RST=2, DC=3, CS=4, CLK=5, MOSI=6 (SPI2_HOST), same on all boards (Seeed XIAO
+  ESP32-S3 pads D0-D5, one side). GPIO 8-9 for the battery; 43/44 = WROOM UART, keep free.
 
   ## Panel facts that are easy to get wrong
   - BUSY is active LOW: LOW = busy, HIGH = ready.
