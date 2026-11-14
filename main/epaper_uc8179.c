@@ -2,6 +2,9 @@
 #include "driver/spi_master.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
+#include "esp_timer.h"
+#include "power_config.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdlib.h>
@@ -16,23 +19,54 @@ static void epd_delay_ms(uint32_t ms) {
     vTaskDelay(pdMS_TO_TICKS(ms));
 }
 
+/*
+ * Light sleep while the panel is busy (a full refresh takes ~22 s): the ESP32-S3
+ * draws ~0.25 mA instead of ~30 mA at 240 MHz. RAM and GPIO output levels are kept,
+ * BUSY going HIGH wakes it. Native USB (console on the XIAO / Zero) disconnects
+ * during light sleep, so the log pauses - set to 0 while debugging over USB.
+ */
+#ifndef EPD_LIGHT_SLEEP_BUSY
+#define EPD_LIGHT_SLEEP_BUSY (POWER_SOURCE == POWER_BATTERY)
+#endif
+
+#define EPD_BUSY_TIMEOUT_MS 40000
+
 void epaper_wait_busy(void) {
     epd_delay_ms(10);
+    int64_t start_us = esp_timer_get_time();
 
-    int timeout = 0;
+#if EPD_LIGHT_SLEEP_BUSY
     // JD79668: BUSY is LOW while busy, HIGH when idle
-    while (gpio_get_level(EPD_PIN_BUSY) == 0) {
-        epd_delay_ms(100);
-        timeout += 100;
-        if (timeout % 2000 == 0) {
-            ESP_LOGI(TAG, "  Busy... (%d ms)", timeout);
+    if (gpio_get_level(EPD_PIN_BUSY) == 0) {
+        gpio_wakeup_enable(EPD_PIN_BUSY, GPIO_INTR_HIGH_LEVEL);
+        esp_sleep_enable_gpio_wakeup();
+        esp_sleep_enable_timer_wakeup(EPD_BUSY_TIMEOUT_MS * 1000ULL);
+        esp_err_t err = esp_light_sleep_start();
+        gpio_wakeup_disable(EPD_PIN_BUSY);
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Light sleep failed (%s), polling", esp_err_to_name(err));
         }
-        if (timeout > 40000) {
+    }
+#endif
+
+    // Polling: the fallback if light sleep is off or failed; after a light-sleep
+    // wake BUSY is normally already HIGH and this loop is skipped.
+    int last_log = 0;
+    while (gpio_get_level(EPD_PIN_BUSY) == 0) {
+        int elapsed = (int)((esp_timer_get_time() - start_us) / 1000);
+        if (elapsed > EPD_BUSY_TIMEOUT_MS) {
             ESP_LOGE(TAG, "BUSY timeout! Check BUSY wiring / panel power.");
             return;
         }
+        if (elapsed - last_log >= 2000) {
+            last_log = elapsed;
+            ESP_LOGI(TAG, "  Busy... (%d ms)", elapsed);
+        }
+        epd_delay_ms(100);
     }
-    ESP_LOGI(TAG, "Ready (%d ms)", timeout);
+    ESP_LOGI(TAG, "Ready (%d ms)", (int)((esp_timer_get_time() - start_us) / 1000));
 }
 
 static void epd_send_cmd(uint8_t cmd) {
