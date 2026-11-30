@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "epaper_uc8179.c" "epd_panel.c" "time_sync.c" "user_data.c"
+    SRCS "main.c" "epaper_uc8179.c" "epd_panel.c" "time_sync.c" "user_data.c" "battery.c"
     INCLUDE_DIRS "."
     REQUIRES
         esp_driver_spi
@@ -13,6 +13,7 @@ idf_component_register(
         esp_netif
         esp_event
         nvs_flash
+        esp_adc
 )
 
 # Private data (Wi-Fi, family dates): user_data.csv (not in git) -> the "userdata"
