@@ -4,6 +4,8 @@
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
+#include "driver/gpio.h"
 
 static const char *TAG = "BATT";
 
@@ -37,6 +39,33 @@ bool battery_init(void) {
     ESP_LOGI(TAG, "Battery on GPIO%d (ADC%d channel %d), divider x%d",
              BATTERY_ADC_GPIO, unit + 1, channel, BATTERY_DIVIDER);
     return true;
+}
+
+bool battery_usb_present(void) {
+#if BATTERY_USB_GPIO >= 0
+    static bool configured;
+    if (!configured) {
+        gpio_config_t io = {
+            .pin_bit_mask = 1ULL << BATTERY_USB_GPIO,
+            .mode = GPIO_MODE_INPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,   // the divider pulls down
+        };
+        gpio_config(&io);
+        configured = true;
+    }
+    return gpio_get_level(BATTERY_USB_GPIO) == 1;
+#else
+    return false;
+#endif
+}
+
+void battery_enable_usb_wakeup(void) {
+#if BATTERY_USB_GPIO >= 0
+    // Already there: it would wake again at once (then the caller stays awake instead)
+    if (battery_usb_present()) return;
+    esp_sleep_enable_ext1_wakeup_io(1ULL << BATTERY_USB_GPIO, ESP_EXT1_WAKEUP_ANY_HIGH);
+#endif
 }
 
 bool battery_read(battery_reading_t *r) {

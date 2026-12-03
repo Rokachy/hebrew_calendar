@@ -35,11 +35,11 @@ static const char *TAG = "TIME";
  * ESP-IDF measures its frequency while awake, but in deep sleep it runs at a
  * slightly different speed: the clock is off by up to ~0.2% (minutes per day).
  * That error is mostly constant for a board, so it is measured at every internet
- * sync (internet time - own clock, over the time since the last sync) and kept
+ * sync (internet time - own clock, over the deep sleep since the last sync) and kept
  * in NVS as a correction in ppb (parts per billion; + = the clock runs slow):
  *  - after each deep sleep the clock is moved by (time slept x correction),
  *  - each sleep is shortened / lengthened by the same factor, so the wake lands
- *    on the right real time (00:01).
+ *    on the right real time (00:30).
  * After power-on the syncs come quickly (CAL_RAMP_HOURS) until a few
  * measurements are in, then every TIME_RESYNC_DAYS days, each one refining it.
  */
@@ -52,6 +52,9 @@ static const uint16_t CAL_RAMP_HOURS[] = { 6, 24, 3 * 24, 7 * 24 };
 // Kept in RTC memory: survives deep sleep (not a power loss)
 static RTC_DATA_ATTR time_t last_sync;          // internet time when the clock was last set
 static RTC_DATA_ATTR int64_t sleep_entry_us;    // own clock when the last deep sleep began; 0 = none
+// Deep sleep since the clock was last set: only then the RC runs the clock (awake,
+// e.g. on USB power, the crystal does), so the drift is measured against this
+static RTC_DATA_ATTR int64_t slept_since_sync_us;
 
 // Calibration: a copy of NVS, loaded once after power-on
 static RTC_DATA_ATTR bool cal_loaded;
@@ -138,10 +141,11 @@ static void save_calibration(void) {
     }
 }
 
-/** The clock was `drift` us off after `interval_s` (old correction applied): refine it */
+/** The clock was `drift` us off after `interval_s` of deep sleep (old correction applied): refine it */
 static void update_calibration(int64_t drift, int64_t interval_s) {
     if (interval_s < CAL_MIN_INTERVAL_S) {
-        ESP_LOGI(TAG, "Calibration: only %lld s since the last sync, not used", (long long)interval_s);
+        ESP_LOGI(TAG, "Calibration: only %lld s of deep sleep since the last sync, not used",
+                 (long long)interval_s);
         return;
     }
     int64_t residual = drift * 1000 / interval_s;   // us per s x 1000 = ppb
@@ -153,7 +157,7 @@ static void update_calibration(int64_t drift, int64_t interval_s) {
     cal_ppb = (int32_t)updated;
     if (cal_count < 255) cal_count++;
     save_calibration();
-    ESP_LOGI(TAG, "Calibration: %+lld ms in %lld h -> correction %+ld ppb (%+ld s/day), measurement %u",
+    ESP_LOGI(TAG, "Calibration: %+lld ms in %lld h of sleep -> correction %+ld ppb (%+ld s/day), measurement %u",
              (long long)(drift / 1000), (long long)(interval_s / 3600), (long)cal_ppb,
              (long)((int64_t)cal_ppb * 86400 / 1000000000), cal_count);
 }
@@ -166,6 +170,7 @@ void time_correct_after_sleep(void) {
     int64_t now = clock_now_us();
     int64_t slept = now - entry;
     if (slept <= 0) return;
+    slept_since_sync_us += slept;
     int64_t corr = (int64_t)((double)slept * cal_ppb * 1e-9);
     struct timeval tv = { .tv_sec = (time_t)((now + corr) / 1000000),
                           .tv_usec = (suseconds_t)((now + corr) % 1000000) };
@@ -206,10 +211,11 @@ static void ntp_received(struct timeval *tv) {
         int64_t interval_s = own_us / 1000000 - last_sync;
         drift_hours_x10 = (int32_t)(interval_s * 10 / 3600);
         drift_valid = true;
-        if (setting_clock) update_calibration(drift_us, interval_s);
+        if (setting_clock) update_calibration(drift_us, slept_since_sync_us / 1000000);
     }
     if (setting_clock) {
         last_sync = tv->tv_sec;
+        slept_since_sync_us = 0;
     } else {
         struct timeval own = { .tv_sec = (time_t)(own_us / 1000000), .tv_usec = (suseconds_t)(own_us % 1000000) };
         settimeofday(&own, NULL);
@@ -303,7 +309,7 @@ bool time_sync_ensure(void) {
 
     time_t now = time(NULL);
     // An hour of slack: the wakes are at the same times every day, so with exactly
-    // N days a sync at 00:01:05 would not be due at 00:01:00 N days later
+    // N days a sync at 00:30:05 would not be due at 00:30:00 N days later
     bool due = !time_is_valid() || last_sync == 0 || now - last_sync > resync_interval_s() - 3600;
     if (!due) {
         ESP_LOGI(TAG, "RTC time is valid, no Wi-Fi needed");

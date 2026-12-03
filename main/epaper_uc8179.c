@@ -31,13 +31,14 @@ static void epd_delay_ms(uint32_t ms) {
 
 #define EPD_BUSY_TIMEOUT_MS 40000
 
+bool epaper_light_sleep_busy = EPD_LIGHT_SLEEP_BUSY;
+
 void epaper_wait_busy(void) {
     epd_delay_ms(10);
     int64_t start_us = esp_timer_get_time();
 
-#if EPD_LIGHT_SLEEP_BUSY
     // JD79668: BUSY is LOW while busy, HIGH when idle
-    if (gpio_get_level(EPD_PIN_BUSY) == 0) {
+    if (epaper_light_sleep_busy && gpio_get_level(EPD_PIN_BUSY) == 0) {
         gpio_wakeup_enable(EPD_PIN_BUSY, GPIO_INTR_HIGH_LEVEL);
         esp_sleep_enable_gpio_wakeup();
         esp_sleep_enable_timer_wakeup(EPD_BUSY_TIMEOUT_MS * 1000ULL);
@@ -49,7 +50,6 @@ void epaper_wait_busy(void) {
             ESP_LOGW(TAG, "Light sleep failed (%s), polling", esp_err_to_name(err));
         }
     }
-#endif
 
     // Polling: the fallback if light sleep is off or failed; after a light-sleep
     // wake BUSY is normally already HIGH and this loop is skipped.

@@ -27,6 +27,13 @@ The UI is designed and tested in a PC simulator:
 | Panel | Good Display GDEM075F52, 800x480, black/white/yellow/red, controller JD79668 |
 | SPI (SPI2) | CLK 5, MOSI 6, CS 4 |
 | Control | DC 3, RST 2, BUSY 1 (BUSY is active low) |
+| Battery | 1S LiPo (~850 mAh, no protection board) on the XIAO's BAT pads, charged by the XIAO |
+| Battery voltage | BAT+ → 1 MΩ → D9 (GPIO8) → 1 MΩ → GND, 100 nF from D9 to GND |
+| USB power detect | 5V pad → 100 kΩ → D10 (GPIO9) → 200 kΩ → GND (4.5–5.1 V on USB → 3.0–3.4 V) |
+
+On the XIAO the panel uses pads D0–D5 (GPIO 1–6), all on one side. No board has
+the 32.768 kHz crystal, so the clock runs on the ESP32's internal RC oscillator
+(see *Clock and sleep*).
 
 The panel only supports a full refresh, which takes about 20 s. After every
 update it goes into deep sleep and is re-initialised before the next one.
@@ -38,7 +45,9 @@ update it goes into deep sleep and is re-initialised before the next one.
 | `main/main.c` | starts the LVGL task, builds the calendar screen |
 | `main/epaper_uc8179.c/h` | low-level panel driver (the name is historical, the chip is a JD79668) |
 | `main/epd_panel.c/h` | connects the driver to the LVGL port (init / show frame) |
-| `main/time_sync.c/h` | keeps the clock set: Wi-Fi + internet time only when needed |
+| `main/time_sync.c/h` | keeps the clock set: Wi-Fi + internet time only when needed, RC clock calibration |
+| `main/battery.c/h` | battery voltage (ADC) and USB power detection, thresholds |
+| `main/power_config.h` | `POWER_BATTERY` or `POWER_MAINS`: how often it wakes and syncs |
 | `main/user_data.c/h` | reads the private data (Wi-Fi, family dates) from the `userdata` NVS partition at boot |
 | `user_data.csv` | your Wi-Fi name, password and family dates – **not in git**, copy it from `user_data.example.csv` |
 | `flash_user_data.bat` | writes `user_data.csv` to the board without a build (run after every change) |
@@ -79,13 +88,49 @@ PSRAM is needed. LVGL itself allocates from the ESP heap (the UI needs about 80 
 ### Clock and sleep
 
 1. At boot the ESP32 checks its internal clock (RTC), which keeps running in deep sleep.
-2. Only if the time is not valid (first start, power loss) or the last sync is older
-   than 30 days, it connects to Wi-Fi, gets the time from `pool.ntp.org` and turns
-   Wi-Fi off again.
+2. Only if the time is not valid (first start, power loss) or a sync is due, it
+   connects to Wi-Fi, gets the time from `pool.ntp.org` (or Google / Cloudflare) and
+   turns Wi-Fi off again. On battery a sync is due every 30 days, on mains every day.
 3. It draws the screen for today (Israel time, summer time included), then goes
-   into deep sleep until 00:01.
+   into deep sleep until 00:30 (on mains power also until sunset). Half an hour after
+   midnight leaves room for clock drift; a wake that turns out early (the sync set the
+   clock back) sleeps the rest instead of showing the day before.
 4. Without a valid time (e.g. no Wi-Fi after a power loss) it leaves the screen
    as it is and tries again after 15 minutes.
+
+**Clock calibration.** In deep sleep the clock runs on the internal RC oscillator,
+which is off by up to ~0.2% (a few minutes a day). The error is mostly constant for
+a board, so it is measured and corrected:
+
+- Every sync first compares the internet time with the ESP32's own time, divides
+  the difference by the time spent in deep sleep since the last sync, and refines a
+  correction (in ppb). It is kept in NVS, so it survives a power loss.
+- After each deep sleep the clock is moved by (time slept × correction), and each
+  sleep is lengthened or shortened by the same factor, so the wake lands on 00:30.
+- After the first power-on the syncs come sooner (6 h, 1, 3 and 7 days) until the
+  correction has settled, then every 30 days. Target: under 30 minutes per month.
+
+The bottom line on the screen shows `drift +0.4s/24.0h (+12s/30d)` (what the
+correction missed at the last sync) and `cal +2083ppm` (the correction).
+
+### Battery
+
+At each wake, before Wi-Fi and the panel, the battery voltage is read (checked
+against a multimeter: same value to 0.01 V) and shown in the bottom line, e.g. `4.12V`.
+
+| Battery | What happens |
+|---|---|
+| below 3.55 V | `BATTERY LOW` in the bottom line (about 1 month left) |
+| below 3.40 V | one last screen with `BATTERY EMPTY - CHARGE ME`, no Wi-Fi; then it only wakes every 24 h to read the voltage, until it is charged |
+| above 3.80 V | LOW / EMPTY are cleared again |
+
+The LiPo has no protection board, so this cutoff is its only guard against deep
+discharge. On USB power (charger plugged in) the chip wakes up, shows `charging`
+or `full`, and stays awake (the USB log keeps working) until it is unplugged or
+the next update is due; unplugging redraws the screen without it.
+
+Estimated use: about 1–1.5 mAh a day (mostly deep sleep and the LiPo's own
+self-discharge), so roughly 1.5–2 years on a full charge.
 
 ## Build and flash
 
@@ -106,8 +151,14 @@ idf.py -p COM9 flash monitor
 `idf.py flash` also writes `user_data.csv` to the `userdata` partition. To change only
 the data later (no build needed): `flash_user_data.bat [PORT]` (default COM9).
 
-COM9 is the WROOM dev board; the ESP32-S3-Zero uses its native USB and gets its own
-COM port (hold BOOT while plugging it in if it does not show up).
+COM9 is the WROOM dev board; the XIAO and the ESP32-S3-Zero use their native USB and
+get their own COM port (the XIAO: COM19 here). Plugging in USB wakes the XIAO and it
+stays awake while on USB, so it can be flashed and its log read at any time. (Only if
+the firmware does not run: hold BOOT (B), press RESET (R), release BOOT, then flash.)
+
+Test switches at the top of `main/main.c`: `TEST_BATTERY` (log the battery voltage
+every 2 s, no screen), `TEST_LOCAL_TIME` (start the clock at a fixed time, no Wi-Fi),
+`TEST_SLEEP_SECONDS` (wake every N seconds for a drift test). All off for normal use.
 
 The first screen appears about 20–25 s after boot.
 
@@ -123,7 +174,8 @@ The first screen appears about 20–25 s after boot.
 
 ## Still to do
 
-- Run on the ESP32-S3-Zero; measure the deep-sleep current (decides battery or mains)
+- Measure the deep-sleep current on the XIAO (decides how long the battery lasts)
+- Check the clock calibration over a few weeks (`drift` / `cal` in the bottom line)
 
 ## Licence
 

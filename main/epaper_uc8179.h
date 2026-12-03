@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include "esp_err.h"
@@ -37,4 +38,6 @@ esp_err_t epaper_display_raw(const uint8_t *frame_buffer, size_t buf_size);
 esp_err_t epaper_clear(void);
 esp_err_t epaper_sleep(void);
 void      epaper_wait_busy(void);
+/** Light sleep while the panel is busy (default on battery); off keeps the USB log */
+extern bool epaper_light_sleep_busy;
 void      epaper_set_pixel(uint8_t *buf, int x, int y, uint8_t color);
